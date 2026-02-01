@@ -64,8 +64,21 @@ class Tokenizer:
         return cls(vocab=vocab, merges=merges, special_tokens=special_tokens)
     
     def _bpe(self, token_bytes: bytes) -> list[bytes]:
-        """ Efficient BPE implementation using priority queue and linked list.
+        """ Efficient BPE implementation using priority queue and linked list. 
+        Time complexity: O(M log N) where N is the number of initial tokens and M is the number of merges performed.
         
+        `heap`: minimum priority queue to store pairs (rank, index)
+        `prev, nxt`: linked list to store the indices of previous and next tokens
+        `alive`: boolean list to indicate whether a token is still alive (not merged)
+
+        **Steps:**
+        1. Initialize the heap with all adjacent pairs and their ranks.
+        2. While the heap is not empty:
+            a. Pop the pair with the smallest rank and check if it's still alive.
+            b. If alive, merge the pair, update the linked list and alive list.
+            c. Most importantly, update the new token and its neighbors in the heap.
+                i.e., push the new pairs (rank, index) into the heap.
+        3. Collect all alive tokens and return them.
         """
         tokens = [bytes([b]) for b in token_bytes]
         if len(tokens) < 2:
@@ -75,7 +88,7 @@ class Tokenizer:
         heap = []
         for i in range(len(tokens) - 1):
             pair = (tokens[i], tokens[i + 1])
-            rank = self.bpe_ranks.get(pair)
+            rank = self.bpe_ranks.get(pair, None)
             if rank is not None:
                 heapq.heappush(heap, (rank, i))
 
@@ -92,27 +105,27 @@ class Tokenizer:
             if j == -1 or not alive[i] or not alive[j]:
                 continue
             pair = (tokens[i], tokens[j])
-            if self.bpe_ranks.get(pair) != rank:
+            if self.bpe_ranks.get(pair, None) != rank:
                 continue
 
             # merge i and j
             tokens[i] = tokens[i] + tokens[j]
             alive[j] = False
             nxt[i] = nxt[j]
-            if nxt[j] != -1:
+            if nxt[j] != -1:    # update next's prev if not the end (-1)
                 prev[nxt[j]] = i
 
-            # update neighbors
+            # update neighbors and push new rank into heap
             pi = prev[i]
             if pi != -1:
                 p = (tokens[pi], tokens[i])
-                r = self.bpe_ranks.get(p)
+                r = self.bpe_ranks.get(p, None)
                 if r is not None:
                     heapq.heappush(heap, (r, pi))
             nj = nxt[i]
             if nj != -1:
                 p = (tokens[i], tokens[nj])
-                r = self.bpe_ranks.get(p)
+                r = self.bpe_ranks.get(p, None)
                 if r is not None:
                     heapq.heappush(heap, (r, i))
 
@@ -164,7 +177,8 @@ class Tokenizer:
             parts = re.split(split_pat, chunk) if split_pat else [chunk]
 
             for part in parts:
-                if self.special_tokens is not None and part in self.special_tokens:             # Keep special token to IDs
+                # Keep special token to IDs
+                if self.special_tokens is not None and part in self.special_tokens:             
                     yield self.encode_vocab[part.encode("utf-8")]
                     continue
 
@@ -172,7 +186,7 @@ class Tokenizer:
                     token_bytes_seq = pretoken.group(0).encode("utf-8")
                     tokens = self._bpe(token_bytes_seq)
                     for t in tokens:
-                        yield self.encode_vocab[t]            
+                        yield self.encode_vocab[t]          # yield one by one to save memory     
 
     def decode(self, ids: list[int]) -> str:
         """ Decode a sequence of token IDs into text.
@@ -180,7 +194,7 @@ class Tokenizer:
         **Note:** In the case that the input token IDs do not produce a valid Unicode string, 
         replace the malformed bytes with the official Unicode replacement character `U+FFFD`
         """
-        # for unicode, we need to concatenate bytes first and then decode
+        # For unicode, we need to concatenate bytes first and then decode
         byte_seq = b"".join(self.decode_vocab[id] for id in ids)            
         return byte_seq.decode(encoding="utf-8", errors="replace")
 
