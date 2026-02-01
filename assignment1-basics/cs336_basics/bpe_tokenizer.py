@@ -1,11 +1,7 @@
 import regex as re
+import heapq
 from typing import Optional, Iterable
-
-import os
-import multiprocessing
-from tqdm import tqdm
 import json
-import logging
 
 
 from .train_bpe import PAT
@@ -27,6 +23,8 @@ class Tokenizer:
         self.decode_vocab = vocab                               # dict[int, bytes]                          
         self.encode_vocab = {v : k for k, v in vocab.items()}   # dict[bytes, int]
         self.merges = merges
+        # build rank table for fast lookup
+        self.bpe_ranks = {pair: i for i, pair in enumerate(merges)}
         self.special_tokens = special_tokens
         
         if special_tokens is not None:
@@ -65,6 +63,68 @@ class Tokenizer:
 
         return cls(vocab=vocab, merges=merges, special_tokens=special_tokens)
     
+    def _bpe(self, token_bytes: bytes) -> list[bytes]:
+        """ Efficient BPE implementation using priority queue and linked list.
+        
+        """
+        tokens = [bytes([b]) for b in token_bytes]
+        if len(tokens) < 2:
+            return tokens
+
+        # build initial pair ranks
+        heap = []
+        for i in range(len(tokens) - 1):
+            pair = (tokens[i], tokens[i + 1])
+            rank = self.bpe_ranks.get(pair)
+            if rank is not None:
+                heapq.heappush(heap, (rank, i))
+
+        # linked list via indices
+        prev = list(range(-1, len(tokens) - 1))
+        nxt = list(range(1, len(tokens) + 1))
+        nxt[-1] = -1
+
+        alive = [True] * len(tokens)
+
+        while heap:
+            rank, i = heapq.heappop(heap)
+            j = nxt[i]
+            if j == -1 or not alive[i] or not alive[j]:
+                continue
+            pair = (tokens[i], tokens[j])
+            if self.bpe_ranks.get(pair) != rank:
+                continue
+
+            # merge i and j
+            tokens[i] = tokens[i] + tokens[j]
+            alive[j] = False
+            nxt[i] = nxt[j]
+            if nxt[j] != -1:
+                prev[nxt[j]] = i
+
+            # update neighbors
+            pi = prev[i]
+            if pi != -1:
+                p = (tokens[pi], tokens[i])
+                r = self.bpe_ranks.get(p)
+                if r is not None:
+                    heapq.heappush(heap, (r, pi))
+            nj = nxt[i]
+            if nj != -1:
+                p = (tokens[i], tokens[nj])
+                r = self.bpe_ranks.get(p)
+                if r is not None:
+                    heapq.heappush(heap, (r, i))
+
+        # collect alive tokens
+        out = []
+        i = 0
+        while i != -1:
+            if alive[i]:
+                out.append(tokens[i])
+            i = nxt[i]
+        return out
+
     def encode(self, text:str) -> list[int]:
         """ Encode an input text into a sequence of token IDs"""
         # Pre-tokenize
@@ -83,22 +143,7 @@ class Tokenizer:
 
             for pretoken in re.finditer(PAT, part):
                 token_bytes_seq = pretoken.group(0).encode("utf-8")
-                tokens = [bytes([b]) for b in token_bytes_seq]
-
-                for (a, b) in self.merges:
-                    i = 0
-                    new = []
-                    merged = False
-                    while i < len(tokens):
-                        if i < len(tokens) - 1 and tokens[i] == a and tokens[i + 1] == b:
-                            new.append(a + b)
-                            i += 2
-                            merged = True
-                        else:
-                            new.append(tokens[i])
-                            i += 1
-                    if merged:
-                        tokens = new
+                tokens = self._bpe(token_bytes_seq)
                 result.extend(self.encode_vocab[t] for t in tokens)
         
         return result
@@ -125,23 +170,7 @@ class Tokenizer:
 
                 for pretoken in re.finditer(PAT, part):
                     token_bytes_seq = pretoken.group(0).encode("utf-8")
-                    tokens = [bytes([b]) for b in token_bytes_seq]
-
-                    for (a, b) in self.merges:
-                        i = 0
-                        new = []
-                        merged = False
-                        while i < len(tokens):
-                            if i < len(tokens) - 1 and tokens[i] == a and tokens[i + 1] == b:
-                                new.append(a + b)
-                                i += 2
-                                merged = True
-                            else:
-                                new.append(tokens[i])
-                                i += 1
-                        if merged:
-                            tokens = new
-
+                    tokens = self._bpe(token_bytes_seq)
                     for t in tokens:
                         yield self.encode_vocab[t]            
 
