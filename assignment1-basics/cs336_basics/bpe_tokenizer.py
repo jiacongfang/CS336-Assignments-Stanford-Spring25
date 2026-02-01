@@ -130,7 +130,7 @@ def train_bpe(input_path: str, vocab_size: int, special_tokens: list[str]) -> Tu
     phase2_start = time.perf_counter()
     with open(input_path, "rb") as f:
         num_processes = 32
-        boundaries = find_chunk_boundaries(f, num_processes, b"")
+        boundaries = find_chunk_boundaries(f, num_processes, b"<|endoftext|>")
 
     tasks = [(input_path, start, end, special_tokens) for start, end in zip(boundaries[:-1], boundaries[1:])]
 
